@@ -206,6 +206,16 @@ details.gem a{color:var(--accent)}
       <label class="f">카드당 장수<input type="number" id="copies" value="2" min="1" max="200"></label>
     </div>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="marks" checked>재단선(마크) 넣기</label>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="duplex">양면 인쇄 (앞면 다음 장에 뒷면을 자동으로 맞춰 넣기)</label>
+    <div id="duplexBox" hidden style="margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fbf8f4">
+      <div class="row">
+        <label class="f">뒷면<select id="backMode"><option value="same">모든 카드 같은 뒷면</option><option value="each">카드마다 다른 뒷면 (앞면과 같은 순서의 시트)</option></select></label>
+        <label class="f">넘기는 방향<select id="flip"><option value="long">긴 변 기준 (보통 이 설정)</option><option value="short">짧은 변 기준</option></select></label>
+      </div>
+      <div class="btnrow" style="margin-top:8px"><button id="backBtn" class="small primary">뒷면 불러오기 (PNG·JPG·PDF)</button><button id="backClear" class="small">뒷면 지우기</button><input type="file" id="backFile" accept="image/*,application/pdf" hidden></div>
+      <div class="info" id="backInfo" style="margin-top:6px">뒷면을 아직 안 불러왔어요.</div>
+      <p class="hint">뒷면은 직접 불러오세요. 앞면과 <b>같은 크기·같은 방식(위 '만들 크기'와 모드)</b>으로 맞춰서, 앞면 다음 장에 <b>거울 위치</b>로 들어가요. 프린터 설정은 '양면 인쇄 · 긴 변 기준(뒤집기)'으로 맞추세요. 처음엔 한 장만 시험 인쇄해서 앞뒤가 맞는지 보세요.</p>
+    </div>
     <p class="hint">카드는 서로 붙여서(여백 없이) 찍고, <b>용지 가장자리에만</b> 여백을 둬요. 재단선은 그 가장자리 여백에 찍혀요. 프린터는 가장자리 4~5mm를 못 찍는 경우가 많아서 여백 5mm 이상을 권장해요.</p>
     <div class="info" id="printInfo">-</div>
     <div class="btnrow" style="margin-top:10px">
@@ -226,6 +236,8 @@ details.gem a{color:var(--accent)}
       <button id="dupDesign" class="small">복제</button>
       <button id="delDesign" class="small">삭제</button>
       <button id="aiDetect" class="small primary">✨ AI로 구역 찾기</button>
+      <button id="saveDesign" class="small">💾 저장</button>
+      <span id="saveState" style="font-size:12px;color:#6b6b6b">저장됨</span>
     </div>
     <div class="canvaswrap" id="wrap"><canvas id="view" width="10" height="10"></canvas></div>
     <p class="hint" id="viewHint">왼쪽에서 카드를 불러오면 여기에 바로 보여요.</p>
@@ -309,14 +321,24 @@ function loadDesigns(){
   let arr=[]; try{ arr=JSON.parse(localStorage.getItem('cr_designs_v1')||'[]'); }catch(e){}
   if(!Array.isArray(arr)) arr=[];
   arr=arr.filter(d=>d&&d.id&&d.name&&d.zones&&d.zones.pieces&&d.zones.ins&&d.zones.base&&Array.isArray(d.sig));
+  arr.forEach(d=>{ d.saved=true; });
   if(!arr.some(d=>d.id==='xmas-corr')) arr.unshift(builtinDesign());
   return arr;
 }
 S.designs = loadDesigns();
-const saveDesigns = () => { try{ localStorage.setItem('cr_designs_v1', JSON.stringify(S.designs)); }catch(e){} };
+/* 자동 저장 없음: 작업 중 바뀐 구역은 이 화면에만 있고, '💾 저장'을 눌러야 다음에도 남음 */
+S.dirty=false;
+const saveDesigns = () => { S.dirty=true; updateSaveUI(); };
 const saveZones = saveDesigns;
+function updateSaveUI(){ const el=document.getElementById('saveState'); if(el){ el.textContent=S.dirty?'● 저장 안 됨 (이 화면에서만 적용)':'저장됨'; el.style.color=S.dirty?'#b3261e':'#6b6b6b'; } }
+function commitDesigns(){
+  const d=curDesign(); if(d) d.saved=true;
+  const keep=S.designs.filter(x=>x.saved||x===d);
+  try{ localStorage.setItem('cr_designs_v1', JSON.stringify(keep)); S.dirty=false; updateSaveUI(); return true; }catch(e){ alert('저장하지 못했어요: '+e.message); return false; }
+}
+window.addEventListener('beforeunload',e=>{ if(S.dirty){ e.preventDefault(); e.returnValue=''; } });
 const designById = id => S.designs.find(d=>d.id===id);
-const designOf = card => (card && designById(card.designId)) || S.designs[0];
+const designOf = card => (card && (card.design || designById(card.designId))) || S.designs[0];
 const curDesign = () => designOf(curCard());
 const Zs = () => curDesign().zones;   // 지금 선택한 카드의 구역 설정
 function sigDist(a,b){ let t=0; for(let i=0;i<a.length;i++) t+=Math.abs(a[i]-b[i]); return t/a.length; }
@@ -706,13 +728,104 @@ function healSmooth(d,W,H,p){
   for(let y=0;y<bh;y++) for(let x=0;x<bw;x++){ if(!inside[y*bw+x]) continue; const i=((by0+y)*W+bx0+x)*4;
     d[i]=buf[0][y*bw+x]; d[i+1]=buf[1][y*bw+x]; d[i+2]=buf[2][y*bw+x]; d[i+3]=255; }
 }
-function getHealed(card,Z){
-  const key=geoKey(card,Z); if(healCache.has(key)) return healCache.get(key);
+/* 배경 복원(질감 유지): 빈 자리를 주변의 비슷한 조각으로 안쪽 가장자리부터 채움 → 뿌옇게 번지지 않고 종이/무늬 질감이 이어짐 */
+function healPatch(d,W,H,p){
+  const m=p.pad;
+  const bx0=clamp(Math.floor(p.x-m),1,W-2), bx1=clamp(Math.ceil(p.x+p.w+m),bx0+1,W-1);
+  const by0=clamp(Math.floor(p.y-m),1,H-2), by1=clamp(Math.ceil(p.y+p.h+m),by0+1,H-1);
+  const bw=bx1-bx0, bh=by1-by0, cx=p.x+p.w/2, cy=p.y+p.h/2, rx=p.w/2+m, ry=p.h/2+m;
+  const R=2;                                                  // 5×5 조각
+  const U=new Uint8Array(W*H), HO=new Uint8Array(W*H); let nHole=0;
+  for(let y=0;y<bh;y++) for(let x=0;x<bw;x++){ let ins=1;
+    if(p.shape==='ellipse'){ const nx=(bx0+x+.5-cx)/rx, ny=(by0+y+.5-cy)/ry; ins=(nx*nx+ny*ny<=1)?1:0; }
+    if(ins){ U[(by0+y)*W+bx0+x]=1; HO[(by0+y)*W+bx0+x]=1; nHole++; } }
+  if(!nHole||nHole>70000) return false;
+  const S=Math.max(36,Math.round(Math.max(bw,bh)*0.9));
+  const wx0=Math.max(R,bx0-S), wx1=Math.min(W-1-R,bx1+S), wy0=Math.max(R,by0-S), wy1=Math.min(H-1-R,by1+S);
+  // 후보 중심점 풀: 구멍을 건드리지 않는 곳
+  const pool=[]; let seed=(Math.round(p.x*7+p.y*13+p.w*3+p.h*5)>>>0)||1;
+  const rnd=()=>{ seed|=0; seed=seed+0x6D2B79F5|0; let t=Math.imul(seed^seed>>>15,1|seed); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; };
+  const bad=(x,y)=>{ for(let j=-R;j<=R;j++) for(let i=-R;i<=R;i++) if(HO[(y+j)*W+x+i]) return true; return false; };
+  
+  // 구멍 둘레(배경) 밝기 범위: 이보다 훨씬 밝거나 어두운 조각(남은 글자·장식)은 채우는 재료에서 제외
+  const ring=[]; for(let y=-1;y<=bh;y++) for(let x=-1;x<=bw;x++){ const xx=bx0+x,yy=by0+y; if(xx<0||yy<0||xx>=W||yy>=H) continue; const q=yy*W+xx; if(HO[q]) continue;
+      let nb=false; for(let j=-1;j<=1&&!nb;j++) for(let i=-1;i<=1;i++){ const x2=xx+i,y2=yy+j; if(x2>=0&&y2>=0&&x2<W&&y2<H&&HO[y2*W+x2]){ nb=true; break; } } if(nb) ring.push((d[q*4]*3+d[q*4+1]*6+d[q*4+2])/10); }
+  ring.sort((a,b)=>a-b); const lo=(ring.length?ring[Math.floor(ring.length*0.03)]:0)-18, hi=(ring.length?ring[Math.floor(ring.length*0.97)]:255)+18;
+  const okL=(x,y)=>{ for(let j=-R;j<=R;j++) for(let i=-R;i<=R;i++){ const q=((y+j)*W+x+i)*4, L=(d[q]*3+d[q+1]*6+d[q+2])/10; if(L<lo||L>hi) return false; } return true; };
+  const offX=new Int16Array(W*H), offY=new Int16Array(W*H), hasOff=new Uint8Array(W*H);
+  for(let tries=0;tries<9000&&pool.length<600;tries++){ const x=wx0+Math.floor(rnd()*(wx1-wx0+1)), y=wy0+Math.floor(rnd()*(wy1-wy0+1)); if(!bad(x,y)&&okL(x,y)) pool.push(y*W+x); }
+  if(pool.length<20) return false;
+  const score=(tx,ty,cx2,cy2,best)=>{ let sc=0,n=0;
+    for(let j=-R;j<=R;j++){ const ty2=ty+j; if(ty2<0||ty2>=H) continue; for(let i=-R;i<=R;i++){ if(!i&&!j) continue; const tx2=tx+i; if(tx2<0||tx2>=W) continue; const ti=ty2*W+tx2; if(U[ti]) continue;
+        const a=ti*4, b=((cy2+j)*W+cx2+i)*4; sc+=Math.abs(d[a]-d[b])+Math.abs(d[a+1]-d[b+1])+Math.abs(d[a+2]-d[b+2]); n++; if(sc>best*Math.max(n,1)&&n>3&&best<1e8) {} } }
+    return n>=3?sc/n:1e9; };
+  let left=nHole; const todo=[]; for(let y=0;y<bh;y++) for(let x=0;x<bw;x++) if(U[(by0+y)*W+bx0+x]) todo.push((by0+y)*W+bx0+x);
+  let guard=0;
+  while(left>0&&guard++<400){
+    const layer=[]; for(const q of todo){ if(!U[q]) continue; const qx=q%W,qy=(q/W)|0; let edge=false; for(let j=-1;j<=1&&!edge;j++) for(let i=-1;i<=1;i++){ if(!i&&!j) continue; const x2=qx+i,y2=qy+j; if(x2<0||y2<0||x2>=W||y2>=H) continue; if(!U[y2*W+x2]){ edge=true; break; } } if(edge) layer.push(q); }
+    if(!layer.length) break;
+    const res=new Array(layer.length);
+    for(let k=0;k<layer.length;k++){ const q=layer[k], qx=q%W, qy=(q/W)|0;
+      let best=1e18,bcx=-1,bcy=-1;
+      const tryC=(cx2,cy2)=>{ if(cx2<wx0||cx2>wx1||cy2<wy0||cy2>wy1) return; if(HO[cy2*W+cx2]||!okL(cx2,cy2)) return; const sc=score(qx,qy,cx2,cy2,best); if(sc<best){best=sc;bcx=cx2;bcy=cy2;} };
+      for(const [i,j] of [[-1,0],[1,0],[0,-1],[0,1]]){ const nq=(qy+j)*W+qx+i; if(nq>=0&&nq<W*H&&hasOff[nq]){ tryC(qx+offX[nq],qy+offY[nq]); } }
+      for(let t=0;t<34;t++){ const c=pool[Math.floor(rnd()*pool.length)]; tryC(c%W,(c/W)|0); }
+      res[k]=[bcx,bcy]; }
+    for(let k=0;k<layer.length;k++){ const q=layer[k], [cx2,cy2]=res[k]; if(cx2<0) continue; const src=(cy2*W+cx2)*4, dst=q*4;
+      d[dst]=d[src]; d[dst+1]=d[src+1]; d[dst+2]=d[src+2]; d[dst+3]=255; offX[q]=cx2-(q%W); offY[q]=cy2-((q/W)|0); hasOff[q]=1; }
+    for(let k=0;k<layer.length;k++){ U[layer[k]]=0; left--; }
+  }
+  return left===0;
+}
+function buildHealed(card,Z,usePatch){
   const src=card.canvas, c=mk(src.width,src.height), g=ctx2(c,true); g.drawImage(src,0,0);
-  const im=g.getImageData(0,0,c.width,c.height), d=im.data;
-  for(const p of Z.pieces){ if(p.heal==='row') healRow(d,c.width,c.height,p); else healSmooth(d,c.width,c.height,p); }
-  g.putImageData(im,0,0);
-  if(healCache.size>40) healCache.clear(); healCache.set(key,c); return c;
+  const im=g.getImageData(0,0,c.width,c.height), d=im.data, W=c.width, H=c.height;
+  if(!usePatch){ for(const p of Z.pieces){ if(p.heal==='row') healRow(d,W,H,p); else healSmooth(d,W,H,p); } g.putImageData(im,0,0); return c; }
+  // 질감 보존: 낮은 주파수(색·밝기 흐름)는 매끈하게 메운 것, 높은 주파수(종이결·잔 무늬)는 주변 조각에서 가져옴. 강한 선·덩어리는 가져오지 않음(유령 선 방지)
+  for(const p of Z.pieces){
+    if(p.heal==='row'){ healRow(d,W,H,p); continue; }
+    const dS=new Uint8ClampedArray(d), dP=new Uint8ClampedArray(d);
+    { // 둘레(배경)에 금선·글자가 걸쳐 있으면 평균 색이 떠서 얼룩이 생기므로, 튀는 밝은 둘레 픽셀은 중간 색으로 눌러서 메움
+      const mm2=p.pad, ex0=clamp(Math.floor(p.x-mm2)-4,0,W-1), ex1=clamp(Math.ceil(p.x+p.w+mm2)+4,ex0+1,W), ey0=clamp(Math.floor(p.y-mm2)-4,0,H-1), ey1=clamp(Math.ceil(p.y+p.h+mm2)+4,ey0+1,H);
+      const cx0=p.x+p.w/2, cy0=p.y+p.h/2, rx0=p.w/2+mm2, ry0=p.h/2+mm2, ringIdx=[];
+      for(let y=ey0;y<ey1;y++) for(let x=ex0;x<ex1;x++){ let inside;
+        if(p.shape==='ellipse'){ const nx=(x+.5-cx0)/rx0, ny=(y+.5-cy0)/ry0; inside=nx*nx+ny*ny<=1; } else inside=(x>=p.x-mm2&&x<p.x+p.w+mm2&&y>=p.y-mm2&&y<p.y+p.h+mm2);
+        if(!inside) ringIdx.push((y*W+x)*4); }
+      if(ringIdx.length>20){ const med=k=>{ const a=ringIdx.map(i=>d[i+k]).sort((u,v)=>u-v); return a[a.length>>1]; }; const mr=med(0),mg=med(1),mb=med(2), ml=(mr*3+mg*6+mb)/10;
+        for(const i of ringIdx){ const L=(d[i]*3+d[i+1]*6+d[i+2])/10; if(L>ml+22){ dS[i]=mr; dS[i+1]=mg; dS[i+2]=mb; } } }
+    }
+    healSmooth(dS,W,H,p);
+    if(!healPatch(dP,W,H,p)){ d.set(dS); continue; }
+    const m=p.pad, x0=clamp(Math.floor(p.x-m)-6,0,W-1), x1=clamp(Math.ceil(p.x+p.w+m)+6,x0+1,W), y0=clamp(Math.floor(p.y-m)-6,0,H-1), y1=clamp(Math.ceil(p.y+p.h+m)+6,y0+1,H);
+    const w=x1-x0,h=y1-y0, cx=p.x+p.w/2, cy=p.y+p.h/2, rx=p.w/2+m, ry=p.h/2+m, r=3;
+    const blur=new Float32Array(w*h*3), tmp=new Float32Array(w*h*3);
+    for(let pass=0;pass<2;pass++){
+      const inp=pass===0?null:blur;
+      for(let y=0;y<h;y++) for(let k=0;k<3;k++){ let sum=0,cnt=0; const rd=x=>inp?inp[(y*w+x)*3+k]:dP[((y0+y)*W+x0+x)*4+k];
+        for(let x=0;x<=r&&x<w;x++){ sum+=rd(x); cnt++; }
+        for(let x=0;x<w;x++){ tmp[(y*w+x)*3+k]=sum/cnt; const ad=x+r+1, rm=x-r; if(ad<w){ sum+=rd(ad); cnt++; } if(rm>=0){ sum-=rd(rm); cnt--; } } }
+      for(let x=0;x<w;x++) for(let k=0;k<3;k++){ let sum=0,cnt=0;
+        for(let y=0;y<=r&&y<h;y++){ sum+=tmp[(y*w+x)*3+k]; cnt++; }
+        for(let y=0;y<h;y++){ blur[(y*w+x)*3+k]=sum/cnt; const ad=y+r+1, rm=y-r; if(ad<h){ sum+=tmp[(ad*w+x)*3+k]; cnt++; } if(rm>=0){ sum-=tmp[(rm*w+x)*3+k]; cnt--; } } }
+    }
+    const T=12;
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++){ const X=x0+x,Y=y0+y;
+      if(p.shape==='ellipse'){ const nx=(X+.5-cx)/rx, ny=(Y+.5-cy)/ry; if(nx*nx+ny*ny>1) continue; }
+      else if(X<p.x-m||X>=p.x+p.w+m||Y<p.y-m||Y>=p.y+p.h+m) continue;
+      const i=(Y*W+X)*4, q=(y*w+x)*3;
+      if(dS[i]===d[i]&&dS[i+1]===d[i+1]&&dS[i+2]===d[i+2]&&dP[i]===d[i]) continue;        // 안 바뀐 픽셀
+      for(let k=0;k<3;k++){ const hp=clamp(dP[i+k]-blur[q+k],-T,T); d[i+k]=clamp(dS[i+k]+hp,0,255); } d[i+3]=255; }
+  }
+  g.putImageData(im,0,0); return c;
+}
+const healSCache=new Map();
+function getHealed(card,Z){            // 화면에 쓰는 배경 (질감 유지)
+  const key=geoKey(card,Z); if(healCache.has(key)) return healCache.get(key);
+  const c=buildHealed(card,Z,true); if(healCache.size>40) healCache.clear(); healCache.set(key,c); return c;
+}
+function getHealedMask(card,Z){        // 요소 윤곽(마스크) 계산용: 매끈하게 메운 배경
+  const key=geoKey(card,Z); if(healSCache.has(key)) return healSCache.get(key);
+  const c=buildHealed(card,Z,false); if(healSCache.size>40) healSCache.clear(); healSCache.set(key,c); return c;
 }
 function getPiece(card,Z,i){
   const key=geoKey(card,Z)+'#'+i; if(pieceCache.has(key)) return pieceCache.get(key);
@@ -720,7 +833,7 @@ function getPiece(card,Z,i){
   const c=mk(w,h), g=ctx2(c,true); g.drawImage(card.canvas,x,y,w,h,0,0,w,h);
   const im=g.getImageData(0,0,w,h), d=im.data, f=Math.max(0.5,p.feather);
   // 복원된 배경과 달라지는 부분(글자·씰·장식)만 남기는 마스크 → 배경은 새 크기에 맞춰진 배경을 그대로 사용
-  const hc=getHealed(card,Z), hd=ctx2(hc,true).getImageData(x,y,w,h).data;
+  const hc=getHealedMask(card,Z), hd=ctx2(hc,true).getImageData(x,y,w,h).data;
   for(let yy=0;yy<h;yy++) for(let xx=0;xx<w;xx++){
     const q=(yy*w+xx)*4; const df=Math.max(Math.abs(d[q]-hd[q]),Math.abs(d[q+1]-hd[q+1]),Math.abs(d[q+2]-hd[q+2]));
     let ca=clamp((df-5)/28,0,1); ca=ca*ca*(3-2*ca); d[q+3]=Math.round(d[q+3]*ca);
@@ -939,8 +1052,9 @@ function refreshDesignBar(){
   S.designs.forEach(d=>{ const o=document.createElement('option'); o.value=d.id; o.textContent=d.name+(d.zones.pieces.length?` (요소 ${d.zones.pieces.length})`:' (구역 미설정)'); sel.appendChild(o); });
   const c=curCard(); $('designBar').hidden=!c; if(c) sel.value=designOf(c).id;
 }
-function clearCaches(){ healCache.clear(); pieceCache.clear(); }
+function clearCaches(){ healCache.clear(); healSCache.clear(); pieceCache.clear(); }
 function assignToGroup(id){ const g=S.groups[S.sel]; if(!g) return; g.members.forEach(i=>{ S.cards[i].designId=id; }); S.selPiece=-1; clearCaches(); refreshDesignBar(); invalidate(); if(!$('editor').hidden){ edSyncProps(); edDraw(); } }
+$('saveDesign').onclick=()=>{ if(commitDesigns()) setStatus('이 디자인 설정을 저장했어요. 다음에 같은 디자인을 올리면 자동으로 적용돼요.'); };
 $('designSel').onchange=()=>assignToGroup($('designSel').value);
 $('renameDesign').onclick=()=>{ const d=curDesign(); const n=prompt('디자인 이름',d.name); if(n&&n.trim()){ d.name=n.trim(); saveDesigns(); refreshDesignBar(); } };
 $('dupDesign').onclick=()=>{ const d=curDesign(); const nd={id:'d'+Date.now().toString(36)+Math.random().toString(36).slice(2,6), name:d.name+' 복사', zones:clone(d.zones), sig:d.sig.slice()}; S.designs.push(nd); saveDesigns(); assignToGroup(nd.id); };
@@ -1177,36 +1291,69 @@ function printPlan(){
   const cols=Math.max(0,Math.floor((PW-2*m+gap+1e-6)/(wm+gap))), rows=Math.max(0,Math.floor((PH-2*m+gap+1e-6)/(hm+gap)));
   const copies=clamp(parseInt($('copies').value)||1,1,200);
   let list=[]; const gs=$('plan').value==='sel' ? (S.groups[S.sel]?[S.groups[S.sel]]:[]) : S.groups;
-  gs.forEach(g=>{ const n=$('dedupe').checked ? copies : copies; for(let i=0;i<n;i++) list.push(S.cards[g.rep]); });
+  gs.forEach(g=>{ const gi=S.groups.indexOf(g); for(let i=0;i<copies;i++) list.push({card:S.cards[g.rep],gi}); });
   return {PW,PH,m,gap,cols,rows,wm,hm,per:cols*rows,list};
 }
 function updatePrintInfo(){
   const p=printPlan(); const info=$('printInfo');
   if(!p.per){ info.textContent='이 크기는 용지에 들어가지 않아요. 크기나 여백을 줄여 주세요.'; return; }
-  const pages=Math.ceil(p.list.length/p.per);
-  info.textContent=`한 장에 가로 ${p.cols} × 세로 ${p.rows} = ${p.per}개 · 총 ${p.list.length}장 → ${pages||0}페이지`+(p.m<4?' · ⚠ 용지 가장자리 여백이 너무 작아요 (5mm 이상 권장)':'');
+  const pages=Math.ceil(p.list.length/p.per)*($('duplex').checked?2:1);
+  info.textContent=`한 장에 가로 ${p.cols} × 세로 ${p.rows} = ${p.per}개 · 총 ${p.list.length}장 → ${pages||0}페이지`+($('duplex').checked?' (앞·뒤 포함)':'')+(p.m<4?' · ⚠ 용지 가장자리 여백이 너무 작아요 (5mm 이상 권장)':'');
 }
-['paper','orient','margin','gap','plan','copies'].forEach(id=>$(id).addEventListener('input',updatePrintInfo));
+['paper','orient','margin','gap','plan','copies','duplex','backMode','flip'].forEach(id=>$(id).addEventListener('input',updatePrintInfo));
+/* ---- 양면 인쇄: 뒷면 ---- */
+S.backs=[];
+function pickBack(gi){ if(!S.backs.length) return null; if($('backMode').value==='same') return S.backs[0]; return S.backs[Math.min(gi,S.backs.length-1)]; }
+let backSeq=0;
+function makeBackCard(cv){ const c={id:'back'+(backSeq++), canvas:cv}; c.sig=signature(cv); c.design=genericDesign(c); return c; }   // 디자인 목록에는 등록하지 않음
+function renderBack(bk,W,H){ return renderCard(bk,W,H); }    // 앞면과 똑같은 방식·같은 모드(스마트/원본/꽉 채우기…)로 크기를 맞춤
+function updateBackInfo(){ $('backInfo').textContent = S.backs.length ? (`뒷면 ${S.backs.length}장 불러옴`+($('backMode').value==='same'?' · 첫 번째 이미지를 모든 카드 뒷면으로 써요':` · 앞면 ${S.groups.length}종과 같은 순서로 짝지어요`+(S.backs.length<S.groups.length?' (뒷면이 모자라면 마지막 것을 반복)':''))) : '뒷면을 아직 안 불러왔어요.'; }
+$('duplex').onchange=()=>{ $('duplexBox').hidden=!$('duplex').checked; updatePrintInfo(); };
+$('backMode').addEventListener('input',()=>{ updateBackInfo(); updatePrintInfo(); });
+$('backBtn').onclick=()=>$('backFile').click();
+$('backClear').onclick=()=>{ S.backs=[]; updateBackInfo(); };
+$('backFile').onchange=async()=>{
+  const f=$('backFile').files[0]; $('backFile').value=''; if(!f) return;
+  try{ setStatus('뒷면 불러오는 중…'); const cvs=await fileToCanvases(f); S.backs=[];
+    for(const cv of cvs){ if($('backMode').value==='same'){ S.backs.push(makeBackCard(cv)); } else { const sh={name:f.name,canvas:cv,cols:0,rows:0}; sliceSheet(sh).forEach(c=>S.backs.push(makeBackCard(c.canvas))); } }
+    updateBackInfo(); setStatus(`뒷면 ${S.backs.length}장을 불러왔어요.`); }
+  catch(e){ setStatus('뒷면을 불러오지 못했어요: '+e.message,true); }
+};
 async function buildPages(){
   const p=printPlan(); if(!p.per||!p.list.length) throw new Error('인쇄할 카드가 없거나 크기가 용지보다 커요');
   const dpi=S.dpi, mm=v=>v/25.4*dpi;
   const cw=Math.round(mm(p.wm)), ch=Math.round(mm(p.hm)); const {W,H}=targetPx();
   const cache=new Map(); const getCard=c=>{ if(!cache.has(c.id)) cache.set(c.id,renderCard(c,W,H)); return cache.get(c.id); };
+  const duplex=$('duplex').checked; const bcache=new Map();
+  const getBack=e=>{ const bk=pickBack(e.gi); if(!bk) return null; if(!bcache.has(bk)) bcache.set(bk,renderBack(bk,W,H)); return bcache.get(bk); };
+  if(duplex&&!S.backs.length) throw new Error('양면 인쇄를 켰는데 뒷면 이미지를 아직 안 불러왔어요.');
   const pages=[]; const gridW=p.cols*p.wm+(p.cols-1)*p.gap, gridH=p.rows*p.hm+(p.rows-1)*p.gap;
   const ox=(p.PW-gridW)/2, oy=(p.PH-gridH)/2;
-  for(let s=0;s<p.list.length;s+=p.per){
-    const pg=mk(mm(p.PW),mm(p.PH)), g=ctx2(pg); g.fillStyle='#fff'; g.fillRect(0,0,pg.width,pg.height); g.imageSmoothingQuality='high';
-    const xs=new Set(), ys=new Set();
-    p.list.slice(s,s+p.per).forEach((card,i)=>{ const c=i%p.cols, r=Math.floor(i/p.cols);
-      const xm=ox+c*(p.wm+p.gap), ym=oy+r*(p.hm+p.gap);
-      g.drawImage(getCard(card),Math.round(mm(xm)),Math.round(mm(ym)),cw,ch); xs.add(xm); xs.add(xm+p.wm); ys.add(ym); ys.add(ym+p.hm); });
-    if($('marks').checked){ g.strokeStyle='#000'; g.lineWidth=Math.max(1,mm(0.1)); const L=mm(3), off=mm(0.8);
+  // 넘기는 방향: 세로 용지에서 긴 변 기준이면 좌우 반전, 가로 용지에서 긴 변 기준이면 상하 반전 (짧은 변 기준은 그 반대)
+  const land=$('orient').value==='l', longFlip=$('flip').value==='long';
+  const mirrorCols = longFlip ? !land : land;
+  const drawMarks=(g,xs,ys)=>{ if(!$('marks').checked) return; g.strokeStyle='#000'; g.lineWidth=Math.max(1,mm(0.1)); const L=mm(3), off=mm(0.8);
       const minY=Math.min(...ys), maxY=Math.max(...ys), minX=Math.min(...xs), maxX=Math.max(...xs);
       g.beginPath();
       xs.forEach(x=>{ const X=Math.round(mm(x))+.5; g.moveTo(X,mm(minY)-off-L); g.lineTo(X,mm(minY)-off); g.moveTo(X,mm(maxY)+off); g.lineTo(X,mm(maxY)+off+L); });
       ys.forEach(y=>{ const Y=Math.round(mm(y))+.5; g.moveTo(mm(minX)-off-L,Y); g.lineTo(mm(minX)-off,Y); g.moveTo(mm(maxX)+off,Y); g.lineTo(mm(maxX)+off+L,Y); });
-      g.stroke(); }
-    pages.push(pg);
+      g.stroke(); };
+  for(let s=0;s<p.list.length;s+=p.per){
+    const chunk=p.list.slice(s,s+p.per);
+    const pg=mk(mm(p.PW),mm(p.PH)), g=ctx2(pg); g.fillStyle='#fff'; g.fillRect(0,0,pg.width,pg.height); g.imageSmoothingQuality='high';
+    const xs=new Set(), ys=new Set();
+    chunk.forEach((e,i)=>{ const c=i%p.cols, r=Math.floor(i/p.cols);
+      const xm=ox+c*(p.wm+p.gap), ym=oy+r*(p.hm+p.gap);
+      g.drawImage(getCard(e.card),Math.round(mm(xm)),Math.round(mm(ym)),cw,ch); xs.add(xm); xs.add(xm+p.wm); ys.add(ym); ys.add(ym+p.hm); });
+    drawMarks(g,xs,ys); pages.push(pg);
+    if(duplex){
+      const bp=mk(mm(p.PW),mm(p.PH)), bg=ctx2(bp); bg.fillStyle='#fff'; bg.fillRect(0,0,bp.width,bp.height); bg.imageSmoothingQuality='high';
+      const bxs=new Set(), bys=new Set();
+      chunk.forEach((e,i)=>{ let c=i%p.cols, r=Math.floor(i/p.cols); if(mirrorCols) c=p.cols-1-c; else r=p.rows-1-r;
+        const xm=ox+c*(p.wm+p.gap), ym=oy+r*(p.hm+p.gap); const im=getBack(e);
+        if(im) bg.drawImage(im,Math.round(mm(xm)),Math.round(mm(ym)),cw,ch); bxs.add(xm); bxs.add(xm+p.wm); bys.add(ym); bys.add(ym+p.hm); });
+      drawMarks(bg,bxs,bys); pages.push(bp);
+    }
   }
   return {pages,PW:p.PW,PH:p.PH};
 }
@@ -1234,7 +1381,7 @@ function buildPdf(imgs,ptW,ptH){
 }
 
 /* 디버그/통합용 */
-window.CardResizer={seamSplit,frameSplit,applyTrim,trimToFrame,unsharp,applyAiZones,S,renderCard,sliceSheet,addFiles,targetPx,buildPages,estimateN,sameCard};
+window.CardResizer={buildPages,seamSplit,frameSplit,applyTrim,trimToFrame,unsharp,applyAiZones,S,renderCard,sliceSheet,addFiles,targetPx,buildPages,estimateN,sameCard};
 syncZoom(); draw(); updatePrintInfo();
 })();
 </script>
