@@ -385,19 +385,25 @@ function sheetProfile(cv){
   for(let x=x0;x<=x1;x++){ let s=0; for(let y=y0;y<=y1;y++){ const i=(y*W+x)*4; s+=(d[i]*3+d[i+1]*6+d[i+2])/10; } colL[x]=s/(y1-y0+1); }
   return {d, W, H, bg, rowN, colN, tr, tc, bbox:{x:x0,y:y0,w:x1-x0+1,h:y1-y0+1}, rowP:rowL.slice(y0,y1+1), colP:colL.slice(x0,x1+1)};
 }
-/* 잘라낸 카드의 흰 여백과, 흰 간격 너머로 딸려온 옆 카드 조각을 제거 */
-function cleanCard(cv,bg){
+/* 잘라낸 카드의 흰 여백과, 간격 너머로 딸려온 옆 카드 조각을 제거 */
+function cleanWith(cv,bg,mode){
   const W=cv.width,H=cv.height; if(W<20||H<20) return cv;
-  const d=ctx2(cv,true).getImageData(0,0,W,H).data, fc=fgCounts(d,W,H,bg);
+  const d=ctx2(cv,true).getImageData(0,0,W,H).data;
+  const fc = mode===0 ? fgCounts(d,W,H,bg) : countsWith(d,W,H,fgDark);
   const tr=Math.max(2,W*0.004), tc=Math.max(2,H*0.004);
   const pick=(cnt,n,thr)=>{ const segs=[]; let s=null; for(let i=0;i<n;i++){ const f=cnt[i]>=thr; if(f&&s===null) s=i; if(!f&&s!==null){ segs.push([s,i-1]); s=null; } } if(s!==null) segs.push([s,n-1]);
-    const mg=[]; for(const g of segs){ const L=mg[mg.length-1]; if(L&&g[0]-L[1]-1<3) L[1]=g[1]; else mg.push([g[0],g[1]]); }
-    if(!mg.length) return [0,n-1]; let big=mg[0]; mg.forEach(g=>{ if(g[1]-g[0]>big[1]-big[0]) big=g; });
-    const rest=mg.reduce((t,g)=>t+(g===big?0:g[1]-g[0]+1),0); return rest<=(big[1]-big[0]+1)*0.45 ? big : [mg[0][0],mg[mg.length-1][1]]; };
+    const mg=[]; for(const g of segs){ const L=mg[mg.length-1]; if(L&&g[0]-L[1]-1<2) L[1]=g[1]; else mg.push([g[0],g[1]]); }
+    if(!mg.length) return [0,n-1];
+    if(mode===1 && mg.length<2) return [0,n-1];            // 2차(어두운 부분 기준)는 딸려온 조각만 제거, 바깥 여백은 건드리지 않음
+    let big=mg[0]; mg.forEach(g=>{ if(g[1]-g[0]>big[1]-big[0]) big=g; });
+    const rest=mg.reduce((t,g)=>t+(g===big?0:g[1]-g[0]+1),0);
+    if(rest<=(big[1]-big[0]+1)*0.45) return big;
+    return mode===0 ? [mg[0][0],mg[mg.length-1][1]] : [0,n-1]; };
   const ry=pick(fc.rowN,H,tr), rx=pick(fc.colN,W,tc);
   const w=rx[1]-rx[0]+1,h=ry[1]-ry[0]+1; if(w===W&&h===H) return cv; if(w<20||h<20) return cv;
   const o=mk(w,h); ctx2(o).drawImage(cv,rx[0],ry[0],w,h,0,0,w,h); return o;
 }
+const cleanCard=(cv,bg)=>cleanWith(cleanWith(cv,bg,0),bg,1);
 
 /* 프로파일의 반복 주기로 장수 추정 */
 function estimateN(a){
@@ -448,24 +454,35 @@ function gapSegments(cnt,a,b,thr){
   let segs=[],s=null;
   for(let i=a;i<=b;i++){ const fg=cnt[i]>=thr; if(fg&&s===null) s=i; if(!fg&&s!==null){ segs.push([s,i-1]); s=null; } }
   if(s!==null) segs.push([s,b]);
-  const merged=[]; for(const g of segs){ const L=merged[merged.length-1]; if(L && g[0]-L[1]-1<3) L[1]=g[1]; else merged.push([g[0],g[1]]); }
+  const merged=[]; for(const g of segs){ const L=merged[merged.length-1]; if(L && g[0]-L[1]-1<2) L[1]=g[1]; else merged.push([g[0],g[1]]); }
   const big=Math.max(0,...merged.map(g=>g[1]-g[0]+1));
   return merged.filter(g=>g[1]-g[0]+1>=big*0.25);
 }
-function gapSplit(pf){
-  const {bbox,rowN,colN,tr,tc}=pf;
-  const rs=gapSegments(rowN,bbox.y,bbox.y+bbox.h-1,tr), cs=gapSegments(colN,bbox.x,bbox.x+bbox.w-1,tc);
-  if(rs.length*cs.length<2) return null;
+const fgDark=(d,i)=> d[i+3]>20 && (((d[i]*3+d[i+1]*6+d[i+2])/10)<185 || (Math.max(d[i],d[i+1],d[i+2])-Math.min(d[i],d[i+1],d[i+2]))>80);
+function countsWith(d,W,H,pred){ const rowN=new Uint32Array(H), colN=new Uint32Array(W);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){ if(pred(d,(y*W+x)*4)){ rowN[y]++; colN[x]++; } } return {rowN,colN}; }
+function gapSplit(pf,want){
+  const {d,W,H}=pf, tr=Math.max(3,W*0.006), tc=Math.max(3,H*0.006);
   const even=arr=>{ if(arr.length<2) return true; const z=arr.map(g=>g[1]-g[0]+1); return (Math.max(...z)-Math.min(...z))/Math.max(...z)<0.3; };
-  return (even(rs)&&even(cs)) ? {rs,cs} : null;
+  for(let m=0;m<2;m++){   // 1) 배경색과 다른 곳 기준  2) 어둡거나 진한 색(테두리) 기준 — 간격이 크림색이어도 찾음
+    const c = m===0 ? {rowN:pf.rowN,colN:pf.colN} : countsWith(d,W,H,fgDark);
+    let y0=0,y1=H-1,x0=0,x1=W-1;
+    while(y0<H-1&&c.rowN[y0]<tr) y0++; while(y1>y0&&c.rowN[y1]<tr) y1--; while(x0<W-1&&c.colN[x0]<tc) x0++; while(x1>x0&&c.colN[x1]<tc) x1--;
+    const rs=gapSegments(c.rowN,y0,y1,tr), cs=gapSegments(c.colN,x0,x1,tc);
+    if(rs.length*cs.length<2||!even(rs)||!even(cs)) continue;
+    if(want && (rs.length!==want.rows||cs.length!==want.cols)) continue;
+    return {rs,cs};
+  }
+  return null;
 }
-function sliceSheet(sheet){
+function sliceSheet(sheet,want){
   const pf=sheetProfile(sheet.canvas);
-  if(!sheet.cols && !sheet.rows){ const gs=gapSplit(pf);
-    if(gs){ sheet.cols=gs.cs.length; sheet.rows=gs.rs.length; const out=[];
-      for(const r of gs.rs) for(const c of gs.cs){ const w=c[1]-c[0]+1,h=r[1]-r[0]+1, cv=mk(w,h);
-        ctx2(cv).drawImage(sheet.canvas,c[0],r[0],w,h,0,0,w,h); out.push({id:cardSeq++, canvas:cleanCard(cv,pf.bg), name:`${sheet.name} #${out.length+1}`}); }
-      return out; } }
+  const gs=gapSplit(pf,want);
+  if(gs){ sheet.cols=gs.cs.length; sheet.rows=gs.rs.length; const out=[];
+    for(const r of gs.rs) for(const c of gs.cs){ const w=c[1]-c[0]+1,h=r[1]-r[0]+1, cv=mk(w,h);
+      ctx2(cv).drawImage(sheet.canvas,c[0],r[0],w,h,0,0,w,h); out.push({id:cardSeq++, canvas:cleanCard(cv,pf.bg), name:`${sheet.name} #${out.length+1}`}); }
+    return out; }
+  if(want){ sheet.cols=want.cols; sheet.rows=want.rows; }
   if(!sheet.cols) sheet.cols=estimateN(pf.colP);
   if(!sheet.rows) sheet.rows=estimateN(pf.rowP);
   const loc=locateCards(pf, sheet.cols, sheet.rows);
@@ -750,8 +767,8 @@ $('dedupe').onchange=()=>{ rebuildGroups(); renderThumbs(); invalidate(); update
 $('clearAll').onclick=()=>{ S.sheets=[]; S.cards=[]; S.groups=[]; S.sel=0; $('gridRow').hidden=true; setStatus(''); afterCardsChanged(); };
 $('reslice').onclick=()=>{
   const last=S.sheets[S.sheets.length-1]; if(!last) return;
-  last.cols=clamp(parseInt($('cols').value)||1,1,12); last.rows=clamp(parseInt($('rows').value)||1,1,12);
-  const keep=S.cards.filter(c=>!c.name.startsWith(last.name+' #')); S.cards=keep.concat(sliceSheet(last));
+  const want={cols:clamp(parseInt($('cols').value)||1,1,12), rows:clamp(parseInt($('rows').value)||1,1,12)};
+  const keep=S.cards.filter(c=>!c.name.startsWith(last.name+' #')); S.cards=keep.concat(sliceSheet(last,want));
   afterCardsChanged(); setStatus(`다시 잘랐어요 · 카드 ${S.cards.length}장`);
 };
 
