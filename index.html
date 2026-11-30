@@ -178,7 +178,7 @@ details.gem a{color:var(--accent)}
     <h2><span class="n">4</span>저장 · 인쇄</h2>
     <div class="btnrow">
       <button class="primary" id="savePng">이 카드 PNG 저장</button>
-      <button id="saveAll">모든 카드 PNG 저장</button>
+      <button id="saveAll">모든 카드 ZIP 저장</button>
     </div>
     <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
     <b style="font-size:14px">인쇄용 용지에 모아 찍기</b>
@@ -195,6 +195,7 @@ details.gem a{color:var(--accent)}
       <label class="f">카드당 장수<input type="number" id="copies" value="2" min="1" max="200"></label>
     </div>
     <label class="check" style="margin-top:8px"><input type="checkbox" id="marks" checked>재단선(마크) 넣기</label>
+    <p class="hint">카드는 서로 붙여서(여백 없이) 찍고, <b>용지 가장자리에만</b> 여백을 둬요. 재단선은 그 가장자리 여백에 찍혀요. 프린터는 가장자리 4~5mm를 못 찍는 경우가 많아서 여백 5mm 이상을 권장해요.</p>
     <div class="info" id="printInfo">-</div>
     <div class="btnrow" style="margin-top:10px">
       <button class="primary" id="savePdf">인쇄용 PDF</button>
@@ -353,21 +354,49 @@ async function fileToCanvases(file){
   } finally { URL.revokeObjectURL(url); }
 }
 
+/* 시트 배경색 추정 (순백이 아니어도 OK) */
+function estimateBg(d,W,H){
+  const m=new Map(); const step=Math.max(1,Math.floor(Math.max(W,H)/500));
+  const add=(x,y)=>{ const i=(y*W+x)*4; const k=d[i+3]<20?'t':((d[i]>>3)+','+(d[i+1]>>3)+','+(d[i+2]>>3));
+    let e=m.get(k); if(!e){ e={n:0,r:0,g:0,b:0}; m.set(k,e); } e.n++; e.r+=d[i]; e.g+=d[i+1]; e.b+=d[i+2]; };
+  for(let x=0;x<W;x+=step){ add(x,0); add(x,H-1); } for(let y=0;y<H;y+=step){ add(0,y); add(W-1,y); }
+  let bk=null,be=null; m.forEach((e,k)=>{ if(!be||e.n>be.n){ be=e; bk=k; } });
+  if(bk==='t') return {t:true};
+  const c={r:be.r/be.n,g:be.g/be.n,b:be.b/be.n};
+  return Math.min(c.r,c.g,c.b)>=190 ? c : {r:255,g:255,b:255};   // 어두운 색이면 카드가 가장자리에 붙은 것 → 흰 배경으로 간주
+}
+const isFg=(d,i,bg)=> d[i+3]>20 && (bg.t || Math.abs(d[i]-bg.r)+Math.abs(d[i+1]-bg.g)+Math.abs(d[i+2]-bg.b)>30);
+function fgCounts(d,W,H,bg){
+  const rowN=new Uint32Array(H), colN=new Uint32Array(W); let tot=0;
+  for(let y=0;y<H;y++){ for(let x=0;x<W;x++){ if(isFg(d,(y*W+x)*4,bg)){ rowN[y]++; colN[x]++; tot++; } } }
+  return {rowN,colN,tot};
+}
 /* 흰 여백 제거용 경계 상자 + 행/열 프로파일 */
 function sheetProfile(cv){
   const W=cv.width,H=cv.height; const d=ctx2(cv,true).getImageData(0,0,W,H).data;
-  const rowN=new Uint32Array(H), colN=new Uint32Array(W);
-  const rowL=new Float64Array(H), colL=new Float64Array(W);
-  for(let y=0;y<H;y++){ for(let x=0;x<W;x++){ const i=(y*W+x)*4;
-    const fg = d[i+3]>20 && (d[i]<232||d[i+1]<232||d[i+2]<232);
-    if(fg){ rowN[y]++; colN[x]++; } } }
+  let bg=estimateBg(d,W,H), fc=fgCounts(d,W,H,bg);
+  if(fc.tot<W*H*0.005){ bg={r:255,g:255,b:255}; fc=fgCounts(d,W,H,bg); }
+  const {rowN,colN}=fc; const rowL=new Float64Array(H), colL=new Float64Array(W);
   const tr=Math.max(3,W*0.006), tc=Math.max(3,H*0.006);
   let y0=0,y1=H-1,x0=0,x1=W-1;
   while(y0<H-1 && rowN[y0]<tr) y0++; while(y1>y0 && rowN[y1]<tr) y1--;
   while(x0<W-1 && colN[x0]<tc) x0++; while(x1>x0 && colN[x1]<tc) x1--;
   for(let y=y0;y<=y1;y++){ let s=0; for(let x=x0;x<=x1;x++){ const i=(y*W+x)*4; s+=(d[i]*3+d[i+1]*6+d[i+2])/10; } rowL[y]=s/(x1-x0+1); }
   for(let x=x0;x<=x1;x++){ let s=0; for(let y=y0;y<=y1;y++){ const i=(y*W+x)*4; s+=(d[i]*3+d[i+1]*6+d[i+2])/10; } colL[x]=s/(y1-y0+1); }
-  return {d, W, H, bbox:{x:x0,y:y0,w:x1-x0+1,h:y1-y0+1}, rowP:rowL.slice(y0,y1+1), colP:colL.slice(x0,x1+1)};
+  return {d, W, H, bg, rowN, colN, tr, tc, bbox:{x:x0,y:y0,w:x1-x0+1,h:y1-y0+1}, rowP:rowL.slice(y0,y1+1), colP:colL.slice(x0,x1+1)};
+}
+/* 잘라낸 카드의 흰 여백과, 흰 간격 너머로 딸려온 옆 카드 조각을 제거 */
+function cleanCard(cv,bg){
+  const W=cv.width,H=cv.height; if(W<20||H<20) return cv;
+  const d=ctx2(cv,true).getImageData(0,0,W,H).data, fc=fgCounts(d,W,H,bg);
+  const tr=Math.max(2,W*0.004), tc=Math.max(2,H*0.004);
+  const pick=(cnt,n,thr)=>{ const segs=[]; let s=null; for(let i=0;i<n;i++){ const f=cnt[i]>=thr; if(f&&s===null) s=i; if(!f&&s!==null){ segs.push([s,i-1]); s=null; } } if(s!==null) segs.push([s,n-1]);
+    const mg=[]; for(const g of segs){ const L=mg[mg.length-1]; if(L&&g[0]-L[1]-1<3) L[1]=g[1]; else mg.push([g[0],g[1]]); }
+    if(!mg.length) return [0,n-1]; let big=mg[0]; mg.forEach(g=>{ if(g[1]-g[0]>big[1]-big[0]) big=g; });
+    const rest=mg.reduce((t,g)=>t+(g===big?0:g[1]-g[0]+1),0); return rest<=(big[1]-big[0]+1)*0.45 ? big : [mg[0][0],mg[mg.length-1][1]]; };
+  const ry=pick(fc.rowN,H,tr), rx=pick(fc.colN,W,tc);
+  const w=rx[1]-rx[0]+1,h=ry[1]-ry[0]+1; if(w===W&&h===H) return cv; if(w<20||h<20) return cv;
+  const o=mk(w,h); ctx2(o).drawImage(cv,rx[0],ry[0],w,h,0,0,w,h); return o;
 }
 
 /* 프로파일의 반복 주기로 장수 추정 */
@@ -414,8 +443,29 @@ function locateCards(pf, cols, rows){
   return {cw,ch,ox,oy};
 }
 
+/* 카드 사이에 흰 간격(투명 포함)이 있으면 그 간격으로 정확히 나눔 */
+function gapSegments(cnt,a,b,thr){
+  let segs=[],s=null;
+  for(let i=a;i<=b;i++){ const fg=cnt[i]>=thr; if(fg&&s===null) s=i; if(!fg&&s!==null){ segs.push([s,i-1]); s=null; } }
+  if(s!==null) segs.push([s,b]);
+  const merged=[]; for(const g of segs){ const L=merged[merged.length-1]; if(L && g[0]-L[1]-1<3) L[1]=g[1]; else merged.push([g[0],g[1]]); }
+  const big=Math.max(0,...merged.map(g=>g[1]-g[0]+1));
+  return merged.filter(g=>g[1]-g[0]+1>=big*0.25);
+}
+function gapSplit(pf){
+  const {bbox,rowN,colN,tr,tc}=pf;
+  const rs=gapSegments(rowN,bbox.y,bbox.y+bbox.h-1,tr), cs=gapSegments(colN,bbox.x,bbox.x+bbox.w-1,tc);
+  if(rs.length*cs.length<2) return null;
+  const even=arr=>{ if(arr.length<2) return true; const z=arr.map(g=>g[1]-g[0]+1); return (Math.max(...z)-Math.min(...z))/Math.max(...z)<0.3; };
+  return (even(rs)&&even(cs)) ? {rs,cs} : null;
+}
 function sliceSheet(sheet){
   const pf=sheetProfile(sheet.canvas);
+  if(!sheet.cols && !sheet.rows){ const gs=gapSplit(pf);
+    if(gs){ sheet.cols=gs.cs.length; sheet.rows=gs.rs.length; const out=[];
+      for(const r of gs.rs) for(const c of gs.cs){ const w=c[1]-c[0]+1,h=r[1]-r[0]+1, cv=mk(w,h);
+        ctx2(cv).drawImage(sheet.canvas,c[0],r[0],w,h,0,0,w,h); out.push({id:cardSeq++, canvas:cleanCard(cv,pf.bg), name:`${sheet.name} #${out.length+1}`}); }
+      return out; } }
   if(!sheet.cols) sheet.cols=estimateN(pf.colP);
   if(!sheet.rows) sheet.rows=estimateN(pf.rowP);
   const loc=locateCards(pf, sheet.cols, sheet.rows);
@@ -423,7 +473,7 @@ function sliceSheet(sheet){
   for(let r=0;r<sheet.rows;r++) for(let c=0;c<sheet.cols;c++){
     const cv=mk(loc.cw,loc.ch);
     ctx2(cv).drawImage(sheet.canvas, loc.ox[c], loc.oy[r], loc.cw, loc.ch, 0,0,cv.width,cv.height);
-    out.push({id:cardSeq++, canvas:cv, name:`${sheet.name} #${out.length+1}`});
+    out.push({id:cardSeq++, canvas:cleanCard(cv,pf.bg), name:`${sheet.name} #${out.length+1}`});
   }
   return out;
 }
@@ -895,7 +945,22 @@ function download(blob,name){ const a=document.createElement('a'); a.href=URL.cr
 const toBlob=(c,type,q)=>new Promise(r=>c.toBlob(r,type,q));
 const fname=()=>`card_${S.wcm}x${S.hcm}cm`;
 $('savePng').onclick=async()=>{ const card=curCard(); if(!card) return; const {W,H}=targetPx(); download(await toBlob(renderCard(card,W,H),'image/png'),`${fname()}_${S.sel+1}.png`); };
-$('saveAll').onclick=async()=>{ const {W,H}=targetPx(); for(let i=0;i<S.groups.length;i++){ download(await toBlob(renderCard(S.cards[S.groups[i].rep],W,H),'image/png'),`${fname()}_${i+1}.png`); await new Promise(r=>setTimeout(r,350)); } };
+$('saveAll').onclick=async()=>{ if(!S.groups.length) return; const {W,H}=targetPx(); const files=[];
+  for(let i=0;i<S.groups.length;i++){ const blob=await toBlob(renderCard(S.cards[S.groups[i].rep],W,H),'image/png'); files.push({name:`${fname()}_${String(i+1).padStart(2,'0')}.png`,data:new Uint8Array(await blob.arrayBuffer())}); }
+  download(makeZip(files),`${fname()}_cards.zip`); };
+const CRC_T=(()=>{ const t=new Uint32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1; t[n]=c>>>0; } return t; })();
+const crc32=u=>{ let c=0xFFFFFFFF; for(let i=0;i<u.length;i++) c=CRC_T[(c^u[i])&255]^(c>>>8); return (c^0xFFFFFFFF)>>>0; };
+function makeZip(files){ // 압축 없이 묶기(PNG는 이미 압축돼 있음)
+  const enc=new TextEncoder(), parts=[], cd=[]; let off=0, cdSize=0; const n=new Date();
+  const dt=(((n.getFullYear()-1980)<<9)|((n.getMonth()+1)<<5)|n.getDate())&0xFFFF, tm=((n.getHours()<<11)|(n.getMinutes()<<5)|(n.getSeconds()>>1))&0xFFFF;
+  files.forEach(f=>{ const nm=enc.encode(f.name), crc=crc32(f.data), sz=f.data.length;
+    const h=new DataView(new ArrayBuffer(30)); h.setUint32(0,0x04034b50,true); h.setUint16(4,20,true); h.setUint16(6,0x0800,true); h.setUint16(10,tm,true); h.setUint16(12,dt,true); h.setUint32(14,crc,true); h.setUint32(18,sz,true); h.setUint32(22,sz,true); h.setUint16(26,nm.length,true);
+    parts.push(h.buffer,nm,f.data);
+    const c=new DataView(new ArrayBuffer(46)); c.setUint32(0,0x02014b50,true); c.setUint16(4,20,true); c.setUint16(6,20,true); c.setUint16(8,0x0800,true); c.setUint16(12,tm,true); c.setUint16(14,dt,true); c.setUint32(16,crc,true); c.setUint32(20,sz,true); c.setUint32(24,sz,true); c.setUint16(28,nm.length,true); c.setUint32(42,off,true);
+    cd.push(c.buffer,nm); cdSize+=46+nm.length; off+=30+nm.length+sz; });
+  const e=new DataView(new ArrayBuffer(22)); e.setUint32(0,0x06054b50,true); e.setUint16(8,files.length,true); e.setUint16(10,files.length,true); e.setUint32(12,cdSize,true); e.setUint32(16,off,true);
+  return new Blob([...parts,...cd,e.buffer],{type:'application/zip'});
+}
 
 function printPlan(){
   const [pw,ph]=$('paper').value.split(',').map(Number); const land=$('orient').value==='l';
@@ -911,7 +976,7 @@ function updatePrintInfo(){
   const p=printPlan(); const info=$('printInfo');
   if(!p.per){ info.textContent='이 크기는 용지에 들어가지 않아요. 크기나 여백을 줄여 주세요.'; return; }
   const pages=Math.ceil(p.list.length/p.per);
-  info.textContent=`한 장에 가로 ${p.cols} × 세로 ${p.rows} = ${p.per}개 · 총 ${p.list.length}장 → ${pages||0}페이지`;
+  info.textContent=`한 장에 가로 ${p.cols} × 세로 ${p.rows} = ${p.per}개 · 총 ${p.list.length}장 → ${pages||0}페이지`+(p.m<4?' · ⚠ 용지 가장자리 여백이 너무 작아요 (5mm 이상 권장)':'');
 }
 ['paper','orient','margin','gap','plan','copies'].forEach(id=>$(id).addEventListener('input',updatePrintInfo));
 async function buildPages(){
