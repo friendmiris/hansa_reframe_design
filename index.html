@@ -80,6 +80,10 @@ button.small{padding:5px 9px;font-size:13px}
 .info{background:var(--chip);border-radius:10px;padding:9px 11px;font-size:13px;margin-top:8px}
 .status{font-size:13px;color:var(--sub);margin-top:8px;min-height:20px}
 .status.err{color:#b3261e}
+.aimsg{font-size:13px;margin:6px 0 0;padding:8px 10px;border-radius:8px;background:#f4efe6;color:#4a3b2a;line-height:1.5}
+.aimsg.err{background:#fdecea;color:#b3261e}
+.aimsg.ok{background:#e8f3e9;color:#1d6b2e}
+.aimsg[hidden]{display:none}
 .btnrow{display:flex;gap:8px;flex-wrap:wrap}
 .designbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;background:var(--chip);border-radius:12px}
 .designbar[hidden]{display:none}
@@ -212,7 +216,7 @@ details.gem a{color:var(--accent)}
         <label class="f">뒷면<select id="backMode"><option value="same">모든 카드 같은 뒷면</option><option value="each">카드마다 다른 뒷면 (앞면과 같은 순서의 시트)</option></select></label>
         <label class="f">넘기는 방향<select id="flip"><option value="long">긴 변 기준 (보통 이 설정)</option><option value="short">짧은 변 기준</option></select></label>
       </div>
-      <div class="btnrow" style="margin-top:8px"><button id="backBtn" class="small primary">뒷면 불러오기 (PNG·JPG·PDF)</button><button id="backClear" class="small">뒷면 지우기</button><input type="file" id="backFile" accept="image/*,application/pdf" hidden></div>
+      <div class="btnrow" style="margin-top:8px"><button id="backBtn" class="small primary">뒷면 불러오기 (PNG·JPG·PDF · 여러 파일 가능)</button><button id="backClear" class="small">뒷면 지우기</button><input type="file" id="backFile" accept="image/*,application/pdf" multiple hidden></div>
       <div class="info" id="backInfo" style="margin-top:6px">뒷면을 아직 안 불러왔어요.</div>
       <p class="hint">뒷면은 직접 불러오세요. 앞면과 <b>같은 크기·같은 방식(위 '만들 크기'와 모드)</b>으로 맞춰서, 앞면 다음 장에 <b>거울 위치</b>로 들어가요. 프린터 설정은 '양면 인쇄 · 긴 변 기준(뒤집기)'으로 맞추세요. 처음엔 한 장만 시험 인쇄해서 앞뒤가 맞는지 보세요.</p>
     </div>
@@ -239,6 +243,7 @@ details.gem a{color:var(--accent)}
       <button id="saveDesign" class="small">💾 저장</button>
       <span id="saveState" style="font-size:12px;color:#6b6b6b">저장됨</span>
     </div>
+    <div class="aimsg" id="aiMsg" hidden></div>
     <div class="canvaswrap" id="wrap"><canvas id="view" width="10" height="10"></canvas></div>
     <p class="hint" id="viewHint">왼쪽에서 카드를 불러오면 여기에 바로 보여요.</p>
     <div class="strip" id="strip"></div>
@@ -1086,6 +1091,18 @@ function findJsonText(o,depth=0){ // 응답 어디에 있든 JSON 텍스트를 �
   if(typeof o==='object'){ for(const k of ['output_text','text']){ if(typeof o[k]==='string'&&o[k]) return o[k]; } for(const k in o){ const r=findJsonText(o[k],depth+1); if(r) return r; } }
   return '';
 }
+function aiNote(t,kind){ const m=$('aiMsg'); if(!m) return; m.textContent=t||''; m.className='aimsg'+(kind?' '+kind:''); m.hidden=!t; if(t){ try{ m.scrollIntoView({block:'nearest'}); }catch(e){} } }
+function gemHelp(msg){ msg=String(msg||'');
+  if(/API key not valid|API_KEY_INVALID|\b400\b.*key|PERMISSION_DENIED|\b403\b/i.test(msg)) return '❌ API 키가 올바르지 않거나 권한이 없어요. aistudio.google.com/apikey 에서 키를 다시 복사해 넣고 [저장]을 눌러 주세요.';
+  if(/\b429\b|quota|RESOURCE_EXHAUSTED/i.test(msg)) return '⏳ 무료 사용 한도에 걸렸어요. 1분쯤 뒤에 다시 눌러 보세요. (계속되면 모델을 flash-lite 계열로 바꿔 보세요)';
+  if(/\b404\b|not found|not supported/i.test(msg)) return '❌ 모델 이름이 맞지 않아요. 3번 항목 Gemini 연결의 [사용 가능한 모델 보기]를 눌러 고른 뒤 다시 시도해 주세요.';
+  if(/Failed to fetch|NetworkError|Load failed/i.test(msg)) return '❌ 구글 서버에 연결하지 못했어요. 인터넷 연결이나 보안 프로그램(광고 차단 등)을 확인해 주세요.';
+  return '❌ '+msg; }
+async function pickFallbackModel(key){
+  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',{headers:{'x-goog-api-key':key}}); const j=await r.json(); if(!r.ok) return '';
+  const names=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>m.name.replace(/^models\//,'')).filter(n=>/^gemini/i.test(n)&&/flash/i.test(n)&&!/lite|tts|image|live|audio|thinking|preview-\d|exp/i.test(n));
+  names.sort((a,b)=>b.localeCompare(a,'en',{numeric:true})); return names[0]||'';
+}
 async function callGemini(prompt,b64,mime){
   const key=gemKey(), model=gemModel(); if(!key) throw new Error('Gemini API 키를 먼저 넣어 주세요.');
   const errs=[]; const H={'Content-Type':'application/json','x-goog-api-key':key};
@@ -1112,7 +1129,7 @@ $('gemList').onclick=async()=>{
     const names=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')&&/gemini/i.test(m.name)).map(m=>m.name.replace(/^models\//,''));
     $('gemModels').innerHTML=names.map(n=>`<option value="${n}">`).join(''); setStatus(`사용 가능한 모델 ${names.length}개를 불러왔어요. 모델 칸을 눌러 고르세요. (flash 계열이 빠르고 무료 한도가 넉넉해요)`);
   }catch(e){ setStatus('모델 목록 실패: '+e.message,true); } };
-$('gemTest').onclick=async()=>{ try{ setStatus('테스트 중…'); const t=await callGemini('Return exactly this JSON: {"ok":true}'); parseJsonLoose(t); setStatus('✅ Gemini 연결 OK ('+gemModel()+')'); }catch(e){ setStatus(e.message,true); } };
+$('gemTest').onclick=async()=>{ try{ setStatus('테스트 중…'); const t=await callGemini('Return exactly this JSON: {"ok":true}'); parseJsonLoose(t); setStatus('✅ Gemini 연결 OK ('+gemModel()+')'); aiNote('✅ Gemini 연결 OK ('+gemModel()+')','ok'); }catch(e){ const m=gemHelp(e.message); setStatus(m,true); aiNote(m,'err'); } };
 
 const AI_PROMPT=`You are analysing the artwork of a decorative card (greeting card, ticket, name card, invitation...). The card will be re-laid-out to other aspect ratios, so we must separate the stretchable frame/background from the elements that must keep their proportions.
 
@@ -1127,14 +1144,26 @@ All numbers are integers normalised to 0-1000 relative to the full image (box_2d
 
 async function aiDetect(){
   const card=curCard(); if(!card) return;
-  if(!gemKey()){ $('gemDet').open=true; $('opt-smart').hidden=false; setStatus('먼저 3번 항목의 \'Gemini 연결\'에 API 키를 넣어 주세요. (스마트 재배치 모드에서 보여요)',true); return; }
+  if(!gemKey()){ $('gemDet').open=true; $('opt-smart').hidden=false; aiNote('API 키가 비어 있어요. 3번 항목 \'Gemini 연결\'에 키를 넣고 [저장]을 눌러 주세요. (스마트 재배치 모드에서 보여요)','err'); return; }
   const btn=$('aiDetect'), old=btn.textContent; btn.disabled=true; btn.textContent='AI가 찾는 중…';
   try{
     const sc=Math.min(1,1024/Math.max(card.canvas.width,card.canvas.height)); const c=mk(card.canvas.width*sc,card.canvas.height*sc); ctx2(c).drawImage(card.canvas,0,0,c.width,c.height);
     const b64=c.toDataURL('image/jpeg',0.9).split(',')[1];
-    const data=parseJsonLoose(await callGemini(AI_PROMPT,b64,'image/jpeg'));
-    const n=applyAiZones(card,data); setStatus(`✨ AI가 요소 ${n}개를 찾았어요. 구역 편집에서 위치를 확인하고 필요하면 고쳐 주세요.`);
-  }catch(e){ console.error(e); setStatus(e.message,true); }
+    aiNote('⏳ AI에게 카드를 보내는 중이에요… (5~20초)');
+    let txt;
+    try{ txt=await callGemini(AI_PROMPT,b64,'image/jpeg'); }
+    catch(e){
+      if(/404|not found|not supported/i.test(e.message)){   // 모델 이름이 틀렸을 때: 쓸 수 있는 flash 모델을 찾아 한 번 더
+        aiNote('모델 이름이 맞지 않아 다른 모델을 찾는 중이에요…'); const alt=await pickFallbackModel(gemKey());
+        if(!alt) throw e; $('gemModel').value=alt; try{ localStorage.setItem('cr_gemini_model',alt); }catch(_){}
+        txt=await callGemini(AI_PROMPT,b64,'image/jpeg');
+      } else throw e;
+    }
+    const data=parseJsonLoose(txt);
+    const n=applyAiZones(card,data);
+    const msg=n>0?`✨ AI가 요소 ${n}개를 찾았어요. 아래 '구역 편집'이 열렸어요. 위치가 맞는지 확인하고, 마음에 들면 💾 저장을 누르세요.`:'AI가 옮길 만한 요소를 찾지 못했어요. 다른 카드로 다시 시도해 보세요.';
+    aiNote(msg,n>0?'ok':'err'); setStatus(msg);
+  }catch(e){ console.error(e); const m=/^취소/.test(e.message)?e.message:gemHelp(e.message); aiNote(m,'err'); setStatus(m,true); }
   finally{ btn.disabled=false; btn.textContent=old; }
 }
 /* AI 박스를 실제 요소에 맞춰 다듬기: 박스 가장자리 색을 "배경"으로 보고, 그와 다른 부분만 감싸는 최소 영역으로 줄임 */
@@ -1313,10 +1342,11 @@ $('backMode').addEventListener('input',()=>{ updateBackInfo(); updatePrintInfo()
 $('backBtn').onclick=()=>$('backFile').click();
 $('backClear').onclick=()=>{ S.backs=[]; updateBackInfo(); };
 $('backFile').onchange=async()=>{
-  const f=$('backFile').files[0]; $('backFile').value=''; if(!f) return;
-  try{ setStatus('뒷면 불러오는 중…'); const cvs=await fileToCanvases(f); S.backs=[];
-    for(const cv of cvs){ if($('backMode').value==='same'){ S.backs.push(makeBackCard(cv)); } else { const sh={name:f.name,canvas:cv,cols:0,rows:0}; sliceSheet(sh).forEach(c=>S.backs.push(makeBackCard(c.canvas))); } }
-    updateBackInfo(); setStatus(`뒷면 ${S.backs.length}장을 불러왔어요.`); }
+  const files=[...$('backFile').files].sort((x,y)=>x.name.localeCompare(y.name,'ko',{numeric:true})); $('backFile').value=''; if(!files.length) return;
+  try{ setStatus('뒷면 불러오는 중…'); S.backs=[];
+    for(const f of files){ const cvs=await fileToCanvases(f);
+      for(const cv of cvs){ if($('backMode').value==='same'||files.length>1){ S.backs.push(makeBackCard(cv)); } else { const sh={name:f.name,canvas:cv,cols:0,rows:0}; sliceSheet(sh).forEach(c=>S.backs.push(makeBackCard(c.canvas))); } } }
+    updateBackInfo(); updatePrintInfo(); setStatus(`뒷면 ${S.backs.length}장을 불러왔어요.`); }
   catch(e){ setStatus('뒷면을 불러오지 못했어요: '+e.message,true); }
 };
 async function buildPages(){
