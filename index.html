@@ -126,6 +126,7 @@ details.gem a{color:var(--accent)}
       <label class="f">세로 (cm)<input type="number" id="hcm" value="4" min="0.5" step="0.1"></label>
       <label class="f">해상도 (dpi)<input type="number" id="dpi" value="300" min="72" max="600" step="50"></label>
     </div>
+    <label class="f" style="margin-top:8px">선명도 <span id="sharpV">100%</span><input type="range" id="sharp" min="0" max="2.5" step="0.05" value="1"></label>
     <div class="chips" id="presets"></div>
     <div class="btnrow" style="margin-top:8px"><button id="swap" class="small">가로↔세로 바꾸기</button></div>
   </section>
@@ -287,7 +288,7 @@ const S = {
   mode:'smart',
   fill:'blur', fillColor:'#5a0d12',
   zoom:1, panX:0, panY:0,
-  mult:1,
+  mult:1, sharp:1,
   zones:null,
   selPiece:-1
 };
@@ -462,26 +463,78 @@ const fgDark=(d,i)=> d[i+3]>20 && (((d[i]*3+d[i+1]*6+d[i+2])/10)<185 || (Math.ma
 function countsWith(d,W,H,pred){ const rowN=new Uint32Array(H), colN=new Uint32Array(W);
   for(let y=0;y<H;y++) for(let x=0;x<W;x++){ if(pred(d,(y*W+x)*4)){ rowN[y]++; colN[x]++; } } return {rowN,colN}; }
 function gapSplit(pf,want){
-  const {d,W,H}=pf, tr=Math.max(3,W*0.006), tc=Math.max(3,H*0.006);
+  const {d,W,H}=pf;
   const even=arr=>{ if(arr.length<2) return true; const z=arr.map(g=>g[1]-g[0]+1); return (Math.max(...z)-Math.min(...z))/Math.max(...z)<0.3; };
-  for(let m=0;m<2;m++){   // 1) 배경색과 다른 곳 기준  2) 어둡거나 진한 색(테두리) 기준 — 간격이 크림색이어도 찾음
-    const c = m===0 ? {rowN:pf.rowN,colN:pf.colN} : countsWith(d,W,H,fgDark);
-    let y0=0,y1=H-1,x0=0,x1=W-1;
-    while(y0<H-1&&c.rowN[y0]<tr) y0++; while(y1>y0&&c.rowN[y1]<tr) y1--; while(x0<W-1&&c.colN[x0]<tc) x0++; while(x1>x0&&c.colN[x1]<tc) x1--;
-    const rs=gapSegments(c.rowN,y0,y1,tr), cs=gapSegments(c.colN,x0,x1,tc);
-    if(rs.length*cs.length<2||!even(rs)||!even(cs)) continue;
-    if(want && (rs.length!==want.rows||cs.length!==want.cols)) continue;
-    return {rs,cs};
+  // 한 방향으로 먼저 나누고, 나온 띠마다 다른 방향을 따로 나눔 → 줄마다 카드 위치가 조금씩 어긋난 시트도 처리
+  function twoStage(pred, byRow){
+    const A = byRow?H:W, B = byRow?W:H;   // A: 먼저 나눌 축 길이, B: 그 다음 축 길이
+    const cntA=new Uint32Array(A); let tot=0;
+    for(let y=0;y<H;y++) for(let x=0;x<W;x++) if(pred(d,(y*W+x)*4)){ cntA[byRow?y:x]++; tot++; }
+    if(!tot) return null;
+    const thrA=Math.max(3,B*0.006); let a0=0,a1=A-1; while(a0<A-1&&cntA[a0]<thrA) a0++; while(a1>a0&&cntA[a1]<thrA) a1--;
+    const bands=gapSegments(cntA,a0,a1,thrA); if(!bands.length||!even(bands)) return null;
+    const lines=[]; let n=-1;
+    for(const bd of bands){
+      const cntB=new Uint32Array(B);
+      if(byRow){ for(let y=bd[0];y<=bd[1];y++) for(let x=0;x<W;x++) if(pred(d,(y*W+x)*4)) cntB[x]++; }
+      else { for(let x=bd[0];x<=bd[1];x++) for(let y=0;y<H;y++) if(pred(d,(y*W+x)*4)) cntB[y]++; }
+      const thrB=Math.max(3,(bd[1]-bd[0]+1)*0.006); let b0=0,b1=B-1; while(b0<B-1&&cntB[b0]<thrB) b0++; while(b1>b0&&cntB[b1]<thrB) b1--;
+      const sg=gapSegments(cntB,b0,b1,thrB); if(!sg.length||!even(sg)) return null;
+      if(n<0) n=sg.length; else if(sg.length!==n) return null;
+      lines.push(sg);
+    }
+    if(bands.length*n<2) return null;
+    const rects=[];
+    if(byRow){ bands.forEach((bd,i)=>lines[i].forEach(sg=>rects.push([sg[0],bd[0],sg[1],bd[1]]))); return {rects,rows:bands.length,cols:n}; }
+    // 세로 띠 우선: 행 우선 순서로 재정렬
+    const R=n, C=bands.length; for(let r=0;r<R;r++) for(let c=0;c<C;c++){ const sg=lines[c][r]; rects.push([bands[c][0],sg[0],bands[c][1],sg[1]]); }
+    return {rects,rows:R,cols:C};
+  }
+  const preds=[(d,i)=>isFg(d,i,pf.bg), fgDark];   // 1) 배경색과 다른 곳 2) 어둡거나 진한 색(테두리) — 간격이 크림색이어도 찾음
+  for(const pred of preds) for(const byRow of [true,false]){
+    const r=twoStage(pred,byRow); if(!r) continue;
+    if(want && (r.rows!==want.rows||r.cols!==want.cols)) continue;
+    return r;
   }
   return null;
+}
+/* 카드 테두리(굵은 가로띠) 기준으로 아래·위에 딸려온 옆 카드 조각을 잘라냄: 시트 전체 카드의 높이/너비 합의로 판단 */
+function frameBands(cv,horiz){
+  const W=cv.width,H=cv.height, d=ctx2(cv,true).getImageData(0,0,W,H).data, L=horiz?H:W, M=horiz?W:H, bands=[];
+  let cur=null;
+  for(let a=0;a<L;a++){ let n=0; for(let b=0;b<M;b++){ const i=((horiz?a*W+b:b*W+a))*4; const lum=(d[i]*3+d[i+1]*6+d[i+2])/10; if(lum<150&&d[i]>d[i+1]+25) n++; }
+    const on=n>M*0.55; if(on&&!cur) cur=[a,a]; else if(on) cur[1]=a; else if(cur){ if(a-cur[1]>3){ bands.push(cur); cur=null; } } }
+  if(cur) bands.push(cur);
+  return bands.filter(b=>b[1]-b[0]+1>=Math.max(2,L*0.008));
+}
+function trimToFrame(cards){
+  if(cards.length<2) return cards;
+  for(const horiz of [true,false]){   // true: 세로 방향(위·아래 테두리) 정리
+    const info=cards.map(c=>{ const L=horiz?c.canvas.height:c.canvas.width; const bs=frameBands(c.canvas,horiz); return {L,bs}; });
+    // 첫 띠가 가장자리 8% 안에 있고 띠가 2개 이상인 카드만 후보
+    const ok=info.filter(o=>o.bs.length>=2 && o.bs[0][0]<=o.L*0.08);
+    if(ok.length<Math.ceil(cards.length*0.5)) continue;
+    // 후보 길이: 첫 띠 시작 → 각 다음 띠 끝. 가장 많이 나온(표 얻은) 길이를 카드 실제 길이로
+    const votes=new Map();
+    ok.forEach(o=>{ const seen=new Set(); o.bs.slice(1).forEach(b=>{ const len=b[1]-o.bs[0][0]+1; if(len<o.L*0.5) return; const key=Math.round(len/Math.max(3,o.L*0.012)); if(!seen.has(key)){ seen.add(key); votes.set(key,(votes.get(key)||0)+1); } }); });
+    let bestKey=null,bv=0; [...votes.entries()].sort((x,y)=>x[0]-y[0]).forEach(([k,v])=>{ if(v>bv){bv=v;bestKey=k;} });   // 동률이면 더 짧은 길이
+    if(bestKey==null||bv<Math.ceil(ok.length*0.5)) continue;
+    cards.forEach((c,idx)=>{ const o=info[idx]; if(o.bs.length<2||o.bs[0][0]>o.L*0.08) return;
+      let pick=null; for(const b of o.bs.slice(1)){ const len=b[1]-o.bs[0][0]+1; if(Math.round(len/Math.max(3,o.L*0.012))===bestKey){ pick=len; break; } }
+      if(pick==null) return; pick=Math.min(o.L,pick+1); if(pick>=o.L) return;
+      const w=horiz?c.canvas.width:pick, h=horiz?pick:c.canvas.height, x0=horiz?0:o.bs[0][0], y0=horiz?o.bs[0][0]:0;
+      const W2=horiz?w:pick, H2=horiz?pick:h; const cv=mk(horiz?c.canvas.width:pick, horiz?pick:c.canvas.height);
+      ctx2(cv).drawImage(c.canvas, horiz?0:o.bs[0][0], horiz?o.bs[0][0]:0, cv.width, cv.height, 0,0,cv.width,cv.height); c.canvas=cv; });
+  }
+  return cards;
 }
 function sliceSheet(sheet,want){
   const pf=sheetProfile(sheet.canvas);
   const gs=gapSplit(pf,want);
-  if(gs){ sheet.cols=gs.cs.length; sheet.rows=gs.rs.length; const out=[];
-    for(const r of gs.rs) for(const c of gs.cs){ const w=c[1]-c[0]+1,h=r[1]-r[0]+1, cv=mk(w,h);
-      ctx2(cv).drawImage(sheet.canvas,c[0],r[0],w,h,0,0,w,h); out.push({id:cardSeq++, canvas:cleanCard(cv,pf.bg), name:`${sheet.name} #${out.length+1}`}); }
-    return out; }
+  if(gs){ sheet.cols=gs.cols; sheet.rows=gs.rows; const out=[];
+    for(const [x0,y0,x1,y1] of gs.rects){ const w=x1-x0+1,h=y1-y0+1, cv=mk(w,h);
+      ctx2(cv).drawImage(sheet.canvas,x0,y0,w,h,0,0,w,h); out.push({id:cardSeq++, canvas:cleanCard(cv,pf.bg), name:`${sheet.name} #${out.length+1}`}); }
+    return trimToFrame(out); }
   if(want){ sheet.cols=want.cols; sheet.rows=want.rows; }
   if(!sheet.cols) sheet.cols=estimateN(pf.colP);
   if(!sheet.rows) sheet.rows=estimateN(pf.rowP);
@@ -492,7 +545,7 @@ function sliceSheet(sheet,want){
     ctx2(cv).drawImage(sheet.canvas, loc.ox[c], loc.oy[r], loc.cw, loc.ch, 0,0,cv.width,cv.height);
     out.push({id:cardSeq++, canvas:cleanCard(cv,pf.bg), name:`${sheet.name} #${out.length+1}`});
   }
-  return out;
+  return trimToFrame(out);
 }
 
 /* 같은 카드 찾기 */
@@ -666,7 +719,22 @@ function renderCard(card,W,H,store){
   if(S.mode==='smart') renderSmart(g,card,W,H,store);
   else if(S.mode==='stretch') g.drawImage(card.canvas,0,0,W,H);
   else renderFit(g,card,W,H,S.mode);
+  if(S.sharp>0) unsharp(out, S.sharp, Math.max(W/card.canvas.width,H/card.canvas.height));
   return out;
+}
+/* 선명하게: 언샤프 마스크 (확대한 만큼 반지름을 키워 흐려진 윤곽을 살림) */
+function unsharp(cv,amount,up){
+  const W=cv.width,H=cv.height, g=ctx2(cv,true), im=g.getImageData(0,0,W,H), d=im.data;
+  const r=Math.max(1,Math.min(4,Math.round(up*0.9)));
+  const n=W*H, src=new Float32Array(n*3); for(let i=0;i<n;i++){ src[i*3]=d[i*4]; src[i*3+1]=d[i*4+1]; src[i*3+2]=d[i*4+2]; }
+  let a=src.slice(), b=new Float32Array(n*3);
+  const box=(inp,out,horiz)=>{ const L=horiz?W:H, M=horiz?H:W, st=horiz?3:3*W, ln=horiz?3*W:3;
+    for(let m=0;m<M;m++){ const base=m*ln; for(let k=0;k<3;k++){ let sum=0,cnt=0;
+      for(let j=0;j<=r&&j<L;j++){ sum+=inp[base+j*st+k]; cnt++; }
+      for(let j=0;j<L;j++){ out[base+j*st+k]=sum/cnt; const add=j+r+1, rem=j-r; if(add<L){ sum+=inp[base+add*st+k]; cnt++; } if(rem>=0){ sum-=inp[base+rem*st+k]; cnt--; } } } } };
+  for(let pass=0;pass<2;pass++){ box(a,b,true); box(b,a,false); }   // a = 블러본
+  for(let i=0;i<n;i++) for(let k=0;k<3;k++){ const o=src[i*3+k], v=o+amount*(o-a[i*3+k]); d[i*4+k]=v<0?0:v>255?255:v; }
+  g.putImageData(im,0,0);
 }
 const targetPx = () => { const w=Math.round(S.wcm/2.54*S.dpi), h=Math.round(S.hcm/2.54*S.dpi); const s=Math.min(1,MAXPX/Math.max(w,h)); return {W:Math.max(1,Math.round(w*s)),H:Math.max(1,Math.round(h*s))}; };
 
@@ -761,6 +829,7 @@ $('fillColor').oninput=()=>{ S.fillColor=$('fillColor').value; invalidate(); };
 $('zoom1').oninput=()=>{ S.zoom=parseFloat($('zoom1').value); syncZoom(); invalidate(); };
 $('zoom2').oninput=()=>{ S.zoom=parseFloat($('zoom2').value); syncZoom(); invalidate(); };
 $('centerPan').onclick=()=>{ S.panX=0;S.panY=0; invalidate(); };
+$('sharp').oninput=()=>{ S.sharp=parseFloat($('sharp').value); $('sharpV').textContent=Math.round(S.sharp*100)+'%'; invalidate(); };
 $('mult').oninput=()=>{ S.mult=parseFloat($('mult').value); $('multV').textContent=Math.round(S.mult*100)+'%'; invalidate(); };
 $('resetPieces').onclick=()=>{ Zs().pieces.forEach(p=>{p.dx=0;p.dy=0;p.scale=1;}); S.mult=1; $('mult').value=1; $('multV').textContent='100%'; saveZones(); invalidate(); };
 $('dedupe').onchange=()=>{ rebuildGroups(); renderThumbs(); invalidate(); updatePrintInfo(); };
@@ -872,6 +941,43 @@ async function aiDetect(){
   }catch(e){ console.error(e); setStatus(e.message,true); }
   finally{ btn.disabled=false; btn.textContent=old; }
 }
+/* AI 박스를 실제 요소에 맞춰 다듬기: 박스 가장자리 색을 "배경"으로 보고, 그와 다른 부분만 감싸는 최소 영역으로 줄임 */
+function refineBox(cv,x0,y0,x1,y1,shape){
+  const W=cv.width,H=cv.height; x0=Math.max(0,Math.floor(x0)); y0=Math.max(0,Math.floor(y0)); x1=Math.min(W,Math.ceil(x1)); y1=Math.min(H,Math.ceil(y1));
+  const w=x1-x0,h=y1-y0; if(w<8||h<8) return [x0,y0,x1,y1];
+  const d=ctx2(cv,true).getImageData(x0,y0,w,h).data;
+  const edge=[]; for(let x=0;x<w;x++){ edge.push(x*4,((h-1)*w+x)*4); } for(let y=0;y<h;y++){ edge.push((y*w)*4,(y*w+w-1)*4); }
+  const med=k=>{ const a=edge.map(i=>d[i+k]).sort((p,q)=>p-q); return a[a.length>>1]; };
+  const br=med(0),bg=med(1),bb=med(2);
+  let m=new Uint8Array(w*h), tot=0;
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){ const i=(y*w+x)*4; if(Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb)>42){ m[y*w+x]=1; tot++; } }
+  if(tot<w*h*0.01) return [x0,y0,x1,y1];
+  // 박스를 가로·세로로 가로지르는 긴 선(테두리선)은 요소가 아니므로 제외
+  const rowN=new Uint32Array(h), colN=new Uint32Array(w);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) if(m[y*w+x]){ rowN[y]++; colN[x]++; }
+  for(let y=0;y<h;y++) if(rowN[y]>w*0.88) for(let x=0;x<w;x++) m[y*w+x]=0;
+  for(let x=0;x<w;x++) if(colN[x]>h*0.88) for(let y=0;y<h;y++) m[y*w+x]=0;
+  let keep=m;
+  if(shape==='ellipse'){   // 씰·로고처럼 둥근 요소: 박스 중심에서 이어진 덩어리만 (옆에 닿은 장식선은 제외)
+    const r=Math.max(1,Math.round(Math.min(w,h)*0.02)), md=new Uint8Array(w*h);
+    for(let y=0;y<h;y++) for(let x=0;x<w;x++) if(m[y*w+x]){ for(let j=-r;j<=r;j++) for(let i=-r;i<=r;i++){ const xx=x+i,yy=y+j; if(xx>=0&&yy>=0&&xx<w&&yy<h) md[yy*w+xx]=1; } }
+    const lab=new Int32Array(w*h).fill(-1); const comps=[];
+    for(let s0=0;s0<w*h;s0++){ if(!md[s0]||lab[s0]>=0) continue; const id=comps.length, st=[s0]; lab[s0]=id; let n=0,sx=0,sy=0; while(st.length){ const q=st.pop(); n++; const qx=q%w,qy=(q/w)|0; sx+=qx; sy+=qy;
+        for(const nb of [q-1,q+1,q-w,q+w]){ if(nb<0||nb>=w*h) continue; if((nb===q-1&&qx===0)||(nb===q+1&&qx===w-1)) continue; if(md[nb]&&lab[nb]<0){ lab[nb]=id; st.push(nb); } } }
+      comps.push({n,cx:sx/n,cy:sy/n}); }
+    let best=-1,bs=-1; comps.forEach((c,i)=>{ const dist=Math.hypot(c.cx-w/2,c.cy-h/2)/Math.hypot(w/2,h/2); const sc=c.n*(1-Math.min(0.9,dist)); if(sc>bs){bs=sc;best=i;} });
+    if(best>=0){ keep=new Uint8Array(w*h); for(let q=0;q<w*h;q++) if(lab[q]===best&&m[q]) keep[q]=1; }
+  }
+  const rN=new Uint32Array(h), cN=new Uint32Array(w); let t2=0;
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) if(keep[y*w+x]){ rN[y]++; cN[x]++; t2++; }
+  if(t2<w*h*0.01) return [x0,y0,x1,y1];
+  const tr=Math.max(1,w*0.015), tc=Math.max(1,h*0.015);
+  let a=0,b=h-1,c=0,e=w-1; while(a<b&&rN[a]<tr) a++; while(b>a&&rN[b]<tr) b--; while(c<e&&cN[c]<tc) c++; while(e>c&&cN[e]<tc) e--;
+  const mg=Math.max(2,Math.round(Math.min(w,h)*0.03));
+  const nx0=Math.max(0,c-mg), nx1=Math.min(w,e+1+mg), ny0=Math.max(0,a-mg), ny1=Math.min(h,b+1+mg);
+  if((nx1-nx0)*(ny1-ny0)<w*h*0.05) return [x0,y0,x1,y1];
+  return [x0+nx0,y0+ny0,x0+nx1,y0+ny1];
+}
 function applyAiZones(card,data){
   const w0=card.canvas.width,h0=card.canvas.height, d=curDesign();
   if(d.zones.pieces.length && !confirm(`'${d.name}'에 이미 설정된 구역이 있어요. AI 결과로 덮어쓸까요?\n(이전 설정을 남기려면 취소하고 '복제'를 먼저 누르세요)`)) throw new Error('취소했어요.');
@@ -882,9 +988,12 @@ function applyAiZones(card,data){
     const bx=e&&e.box_2d; if(!Array.isArray(bx)||bx.length!==4||bx.some(v=>!Number.isFinite(+v))) return;
     let [y0,x0,y1,x1]=bx.map(Number); const ex=1.2, ey=1.2*w0/h0; // 살짝 넉넉하게
     x0=clamp(x0/1000*w0-ex*w0/100,0,w0-4); x1=clamp(x1/1000*w0+ex*w0/100,x0+4,w0); y0=clamp(y0/1000*h0-ey*h0/100,0,h0-4); y1=clamp(y1/1000*h0+ey*h0/100,y0+4,h0);
-    const w=x1-x0,h=y1-y0; if(w*h<w0*h0*0.002||w*h>w0*h0*0.6) return;
-    const shape=e.shape==='ellipse'?'ellipse':'rect'; const nearEdge=(y0<h0*0.06||y1>h0*0.94)&&w>w0*0.4;
-    pieces.push({name:String(e.name||e.kind||('요소 '+(i+1))).slice(0,30),shape,x:x0,y:y0,w,h,heal:nearEdge?'row':'smooth',pad:shape==='ellipse'?Math.round(9*k):Math.round(3*k),feather:3*k,anchor:'map',scale:1,dx:0,dy:0});
+    const shape=e.shape==='ellipse'?'ellipse':'rect';
+    [x0,y0,x1,y1]=refineBox(card.canvas,x0,y0,x1,y1,shape);
+    const nearEdge=(y0<h0*0.04||y1>h0*0.96)&&(x1-x0)>w0*0.5&&(y1-y0)<h0*0.2;
+    if(!nearEdge){ x0=Math.max(x0,w0*0.045); x1=Math.min(x1,w0*0.955); y0=Math.max(y0,h0*0.04); y1=Math.min(y1,h0*0.945); if(x1-x0<4||y1-y0<4) return; }   // 테두리선 위로 번지지 않게
+    const w=x1-x0,h=y1-y0; if(w*h<w0*h0*0.002||w*h>w0*h0*0.45) return;   // 가로 번짐(row) 복원은 맨 위/아래 가장자리의 가로로 긴 띠에만
+    pieces.push({name:String(e.name||e.kind||('요소 '+(i+1))).slice(0,30),shape,x:x0,y:y0,w,h,heal:nearEdge?'row':'smooth',pad:shape==='ellipse'?Math.max(2,Math.round(4*k)):Math.max(2,Math.round(3*k)),feather:3*k,anchor:'map',scale:1,dx:0,dy:0});
   });
   d.zones={base:{w:w0,h:h0},ins,pieces}; saveDesigns(); clearCaches(); S.selPiece=-1; refreshDesignBar(); invalidate();
   $('edHealed').checked=true; edOpen(); return pieces.length;
@@ -1043,7 +1152,7 @@ function buildPdf(imgs,ptW,ptH){
 }
 
 /* 디버그/통합용 */
-window.CardResizer={S,renderCard,sliceSheet,addFiles,targetPx,buildPages,estimateN,sameCard};
+window.CardResizer={trimToFrame,unsharp,applyAiZones,S,renderCard,sliceSheet,addFiles,targetPx,buildPages,estimateN,sameCard};
 syncZoom(); draw(); updatePrintInfo();
 })();
 </script>
